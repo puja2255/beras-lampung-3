@@ -6,11 +6,13 @@ const snapshot = require('./data/model-snapshot.js');
 
 const root = __dirname;
 const port = Number(process.env.PORT || 3000);
+const publicFiles = new Set(['/index.html', '/styles.css', '/app.js', '/logo.svg', '/data/model-snapshot.js', '/model/analisis_prediksi_harga_beras_lampung.ipynb', '/public/manus-routes.json']);
 const mime = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.ipynb': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon'
@@ -25,17 +27,36 @@ function send(res, status, body, contentType = 'text/plain; charset=utf-8') {
   res.end(body);
 }
 
-function predict(input) {
-  const model = input.model === 'LR' ? 'LR' : 'RF';
-  const scenario = input.scenario || 'S3_cuaca_lengkap_elnino';
+function predict(input = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new TypeError('Payload prediksi harus berupa objek.');
+  const model = input.model ?? 'RF';
+  const scenario = input.scenario ?? 'S3_cuaca_lengkap_elnino';
+  const allowedModels = ['RF', 'LR'];
+  const allowedScenarios = ['S1_tanpa_cuaca', 'S2_cuaca_harian', 'S3_cuaca_lengkap_elnino'];
+  const allowedCommodities = ['Beras Medium', 'Beras Premium', 'Beras IR64'];
+  const allowedRegions = ['Kota Bandar Lampung', 'Kota Metro', 'Lampung Selatan', 'Lampung Tengah'];
+  const allowedMarkets = ['Pasar Tradisional', 'Pasar Modern', 'Grosir'];
+  if (!allowedModels.includes(model)) throw new RangeError('Model prediksi tidak dikenal.');
+  if (!allowedScenarios.includes(scenario)) throw new RangeError('Skenario prediksi tidak dikenal.');
+  if (input.commodity !== undefined && !allowedCommodities.includes(input.commodity)) throw new RangeError('Komoditas tidak dikenal.');
+  if (input.region !== undefined && !allowedRegions.includes(input.region)) throw new RangeError('Wilayah tidak dikenal.');
+  if (input.market !== undefined && !allowedMarkets.includes(input.market)) throw new RangeError('Jenis pasar tidak dikenal.');
+
+  const numeric = (key, fallback, min, max) => {
+    if (typeof input[key] === 'string' && input[key].trim() === '') throw new RangeError(`Nilai ${key} wajib diisi.`);
+    const value = input[key] === undefined || input[key] === null ? fallback : Number(input[key]);
+    if (!Number.isFinite(value) || value < min || value > max) throw new RangeError(`Nilai ${key} harus antara ${min} dan ${max}.`);
+    return value;
+  };
   const commodity = input.commodity || 'Beras Medium';
   const region = input.region || 'Kota Bandar Lampung';
   const market = input.market || 'Pasar Tradisional';
-  const temp = Number(input.temp ?? 28);
-  const rain = Number(input.rain ?? 90);
-  const humidity = Number(input.humidity ?? 78);
-  const rainRatio = Number(input.rainRatio ?? 0.7);
-  const dry = Boolean(input.dry);
+  const temp = numeric('temp', 28, 10, 45);
+  const rain = numeric('rain', 90, 0, 1000);
+  const humidity = numeric('humidity', 78, 0, 100);
+  const rainRatio = numeric('rainRatio', 0.7, 0, 4);
+  if (input.dry !== undefined && typeof input.dry !== 'boolean' && !['true', 'false'].includes(String(input.dry).toLowerCase())) throw new TypeError('Nilai dry harus boolean.');
+  const dry = input.dry === true || String(input.dry).toLowerCase() === 'true';
 
   const commodityAdj = commodity === 'Beras Premium' ? 1450 : commodity === 'Beras IR64' ? 420 : 0;
   const regionAdj = region === 'Kota Metro' ? -120 : region === 'Lampung Selatan' ? -180 : region === 'Lampung Tengah' ? -80 : 220;
@@ -43,11 +64,13 @@ function predict(input) {
   const dryness = Math.max(0, 1 - rainRatio);
   let weatherAdj;
   if (model === 'LR') {
-    weatherAdj = (humidity - 78) * -8.1 + (rain - 90) * 0.24 + (temp - 28) * -12 + (dry ? -105.92 : 0) + (rainRatio - 0.7) * -50.87;
+    const dailyWeatherAdj = (humidity - 78) * -8.1 + (rain - 90) * 0.24 + (temp - 28) * -12;
+    const proxyWeatherAdj = scenario === 'S3_cuaca_lengkap_elnino' ? (dry ? -105.92 : 0) + (rainRatio - 0.7) * -50.87 : 0;
+    weatherAdj = scenario === 'S1_tanpa_cuaca' ? 0 : dailyWeatherAdj + proxyWeatherAdj;
   } else {
-    weatherAdj = dryness * 210 + Math.max(0, temp - 29) * 24 - Math.max(0, rain - 260) * 0.12;
-    if (scenario === 'S1_tanpa_cuaca') weatherAdj = 0;
-    if (scenario === 'S2_cuaca_harian') weatherAdj *= 0.42;
+    const dailyWeatherAdj = Math.max(0, temp - 29) * 24 - Math.max(0, rain - 260) * 0.12;
+    const proxyWeatherAdj = scenario === 'S3_cuaca_lengkap_elnino' ? dryness * 210 : 0;
+    weatherAdj = scenario === 'S1_tanpa_cuaca' ? 0 : dailyWeatherAdj * (scenario === 'S2_cuaca_harian' ? 0.42 : 1) + proxyWeatherAdj;
   }
   const scenarioAdj = scenario === 'S1_tanpa_cuaca' ? 0 : scenario === 'S2_cuaca_harian' ? 34 : -18;
   const rawEstimate = 13650 + commodityAdj + regionAdj + marketAdj + weatherAdj + scenarioAdj;
@@ -85,7 +108,7 @@ function buildProjectKnowledge() {
     if (fs.existsSync(notebookPath)) {
       const notebook = JSON.parse(fs.readFileSync(notebookPath, 'utf8'));
       for (const cell of notebook.cells || []) {
-        if (cell.cell_type === 'markdown') addText('Notebook analisis', plainText((cell.source || []).join('')));
+        if (cell.cell_type === 'markdown') addText('Notebook analisis', plainText(Array.isArray(cell.source) ? cell.source.join('') : cell.source));
         for (const output of cell.outputs || []) {
           const value = output.text || output.data?.['text/plain'];
           if (value) addText('Hasil notebook', Array.isArray(value) ? value.join('') : value);
@@ -314,32 +337,65 @@ async function answerChat(query) {
   return routeChatToSection(q, localAnswer(q));
 }
 
+function readJsonBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    let size = 0;
+    let settled = false;
+    const fail = (message, statusCode = 400) => {
+      if (settled) return;
+      settled = true;
+      const error = new Error(message);
+      error.statusCode = statusCode;
+      reject(error);
+    };
+    req.on('data', chunk => {
+      if (settled) return;
+      size += chunk.length;
+      if (size > maxBytes) {
+        fail('Payload terlalu besar.', 413);
+        req.resume();
+        return;
+      }
+      raw += chunk.toString('utf8');
+    });
+    req.on('end', () => {
+      if (settled) return;
+      try {
+        const payload = JSON.parse(raw || '{}');
+        settled = true;
+        resolve(payload);
+      } catch {
+        fail('Format JSON tidak valid.');
+      }
+    });
+    req.on('aborted', () => fail('Request dibatalkan.', 400));
+    req.on('error', () => fail('Request tidak dapat dibaca.', 400));
+  });
+}
+
 function handleApi(req, res, parsed) {
   if (parsed.pathname === '/api/health') {
     send(res, 200, JSON.stringify({ ok: true, service: 'beraslam' }), mime['.json']);
     return true;
   }
   if (parsed.pathname === '/api/predict' && req.method === 'POST') {
-    let raw = '';
-    req.on('data', chunk => { raw += chunk; });
-    req.on('end', () => {
-      try { return send(res, 200, JSON.stringify(predict(JSON.parse(raw || '{}'))), mime['.json']); }
-      catch (error) { return send(res, 400, JSON.stringify({ error: 'Payload prediksi tidak valid.' }), mime['.json']); }
-    });
+    readJsonBody(req, 16 * 1024).then(payload => {
+      try { send(res, 200, JSON.stringify(predict(payload)), mime['.json']); }
+      catch (error) { send(res, 400, JSON.stringify({ error: error.message || 'Payload prediksi tidak valid.' }), mime['.json']); }
+    }).catch(error => send(res, error.statusCode || 400, JSON.stringify({ error: error.message || 'Payload prediksi tidak valid.' }), mime['.json']));
     return true;
   }
   if (parsed.pathname === '/api/chat' && req.method === 'POST') {
-    let raw = '';
-    req.on('data', chunk => { raw += chunk; if (raw.length > 10000) req.destroy(); });
-    req.on('end', async () => {
+    readJsonBody(req, 16 * 1024).then(async payload => {
       try {
-        const payload = JSON.parse(raw || '{}');
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new TypeError('Pertanyaan chatbot tidak valid.');
         const query = String(payload.query || '').slice(0, 500);
-        return send(res, 200, JSON.stringify(await answerChat(query)), mime['.json']);
+        send(res, 200, JSON.stringify(await answerChat(query)), mime['.json']);
       } catch {
-        return send(res, 400, JSON.stringify({ error: 'Pertanyaan chatbot tidak valid.' }), mime['.json']);
+        send(res, 400, JSON.stringify({ error: 'Pertanyaan chatbot tidak valid.' }), mime['.json']);
       }
-    });
+    }).catch(error => send(res, error.statusCode || 400, JSON.stringify({ error: error.message || 'Pertanyaan chatbot tidak valid.' }), mime['.json']));
     return true;
   }
   return false;
@@ -352,15 +408,44 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  let requestPath = decodeURIComponent(parsed.pathname === '/' ? '/index.html' : parsed.pathname);
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.setHeader('Allow', 'GET, HEAD');
+    send(res, 405, 'Method not allowed');
+    return;
+  }
+
+  let requestPath;
+  try {
+    requestPath = decodeURIComponent(parsed.pathname === '/' ? '/index.html' : parsed.pathname);
+  } catch {
+    send(res, 400, 'Bad request');
+    return;
+  }
   if (requestPath === '/manus-routes.json') requestPath = '/public/manus-routes.json';
-  if (requestPath.includes('..')) return send(res, 400, 'Bad request');
-  const filePath = path.join(root, requestPath);
+  if (!publicFiles.has(requestPath)) {
+    send(res, 404, 'Not found');
+    return;
+  }
+  const filePath = path.resolve(root, `.${requestPath}`);
+  const relativePath = path.relative(root, filePath);
+  if (relativePath.startsWith('..') || path.isAbsolute(relativePath)) {
+    send(res, 400, 'Bad request');
+    return;
+  }
   fs.stat(filePath, (error, stat) => {
     if (!error && stat.isFile()) {
       const ext = path.extname(filePath);
-      res.writeHead(200, { 'Content-Type': mime[ext] || 'application/octet-stream', 'Cache-Control': 'no-store' });
-      fs.createReadStream(filePath).pipe(res);
+      res.writeHead(200, { 'Content-Type': mime[ext] || 'application/octet-stream', 'Content-Length': stat.size, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
+      const stream = fs.createReadStream(filePath);
+      stream.on('error', () => {
+        if (!res.headersSent) send(res, 500, 'Unable to read file');
+        else res.destroy();
+      });
+      stream.pipe(res);
     } else {
       send(res, 404, 'Not found');
     }
