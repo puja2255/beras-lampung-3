@@ -25,8 +25,6 @@
 ## Dokumentasi operasional
 - [x] Menyediakan README lengkap untuk menjalankan proyek di Windows, macOS, Linux, akses dari perangkat satu jaringan, endpoint API, notebook, troubleshooting, dan pengembangan lanjutan.
 
-## Streamlit dan chatbot
-- [x] Menjadikan `streamlit_app.py` sebagai entry point utama dengan `requirements.txt`, `runtime.txt`, dan konfigurasi tema Streamlit.
+## Chatbot dan deploy Railway
 - [x] Menambahkan chatbot lokal yang menjawab pertanyaan tentang model, data, metrik, metodologi, simulator, dan hosting.
-- [x] Menambahkan pencarian kata kunci terhadap basis pengetahuan internal dashboard tanpa API key eksternal.
-- [x] Menyediakan tutor menjalankan lokal dan deploy ke Streamlit Community Cloud dari GitHub.
+- [x] Menyediakan panduan menjalankan aplikasi Node.js dan deployment Railway dari GitHub.

@@ -1,4 +1,4 @@
-window.BERASLAM_DATA = {
+const BERASLAM_DATA = {
   overview: {
     observations: 15951,
     uniqueDates: 577,
@@ -85,3 +85,5 @@ window.BERASLAM_DATA = {
     rho:0.0589, rhoP:1.848e-13, n:15566
   }
 };
+if (typeof window !== 'undefined') window.BERASLAM_DATA = BERASLAM_DATA;
+if (typeof module !== 'undefined' && module.exports) module.exports = BERASLAM_DATA;
