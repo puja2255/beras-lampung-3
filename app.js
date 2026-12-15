@@ -25,7 +25,7 @@ function renderMetrics(dataset='tanpa_anomali') {
   one('#datasetLabel').textContent=dataset==='tanpa_anomali'?'Versi utama':'Pembanding';
   renderMetricChart(dataset,one("#metricChoice")?.value||"mae");
 }
-function renderMetricChart(dataset='tanpa_anomali',metric='mae',hostSelector='#metricChart',titleSelector='#metricChartTitle',noteSelector='#metricChartNote'){
+function renderMetricChart(dataset='tanpa_anomali',metric='mae',hostSelector='#metricChart',titleSelector='#metricChartTitle',noteSelector='#metricChartNote',animate=false){
   const host=one(hostSelector);if(!host)return;
   const rows=data.metrics.filter(row=>row.data===dataset),values=rows.map(row=>row[metric]);
   const diverging=metric==='r2',min=diverging?Math.min(0,...values):0,max=diverging?Math.max(0,...values):Math.max(...values),domainMin=diverging?min:0,domainMax=max||1,span=Math.max(domainMax-domainMin,Number.EPSILON);
@@ -40,15 +40,20 @@ function renderMetricChart(dataset='tanpa_anomali',metric='mae',hostSelector='#m
   const grid=ticks.map(value=>{const yy=y(value);return `<line x1="${pad.l}" y1="${yy}" x2="${W-pad.r}" y2="${yy}" stroke="${Math.abs(value)<1e-9&&diverging?'#9ba99f':'#e8ece6'}" stroke-width="${Math.abs(value)<1e-9&&diverging?1.5:1}"/><text x="${pad.l-11}" y="${yy+4}" text-anchor="end" fill="#91a097" font-size="11" font-family="DM Mono,monospace">${tickLabel(value)}</text>`}).join('');
   const bars=scenarios.map(([key,name],i)=>{
     const center=pad.l+groupW*(i+.5),models=['RF','LR'];
-    const marks=models.map((model,j)=>{const row=rows.find(item=>item.scenario===key&&item.model===model);if(!row)return '';const value=row[metric],x=center+(j===0?-1:1)*(barW+gap)/2-barW/2,yy=y(value),height=Math.max(2,Math.abs(baseY-yy)),color=model==='RF'?'#2f5d50':'#91aa74',display=metric==='r2'?value.toFixed(3):metric==='mape'?`${dec.format(value)}%`:`Rp ${idr.format(value)}`,labelY=value>=0?Math.max(pad.t+13,yy-9):Math.min(H-pad.b-3,yy+height+15);return `<rect class="metric-svg-bar ${model.toLowerCase()}" x="${x}" y="${Math.min(yy,baseY)}" width="${barW}" height="${height}" rx="7" fill="${color}"><title>${name} · ${model}: ${display}</title></rect><text x="${x+barW/2}" y="${labelY}" text-anchor="middle" fill="#40564a" font-size="10" font-weight="600" font-family="DM Mono,monospace">${metric==='r2'?value.toFixed(2):metric==='mape'?value.toFixed(1):idr.format(value)}</text>`}).join('');
+    const marks=models.map((model,j)=>{const row=rows.find(item=>item.scenario===key&&item.model===model);if(!row)return '';const value=row[metric],x=center+(j===0?-1:1)*(barW+gap)/2-barW/2,yy=y(value),height=Math.max(2,Math.abs(baseY-yy)),color=model==='RF'?'#2f5d50':'#91aa74',display=metric==='r2'?value.toFixed(3):metric==='mape'?`${dec.format(value)}%`:`Rp ${idr.format(value)}`,labelY=value>=0?Math.max(pad.t+13,yy-9):Math.min(H-pad.b-3,yy+height+15);return `<rect class="metric-svg-bar ${model.toLowerCase()}${value<0?' negative':''}" x="${x}" y="${Math.min(yy,baseY)}" width="${barW}" height="${height}" rx="7" fill="${color}"><title>${name} · ${model}: ${display}</title></rect><text x="${x+barW/2}" y="${labelY}" text-anchor="middle" fill="#40564a" font-size="10" font-weight="600" font-family="DM Mono,monospace">${metric==='r2'?value.toFixed(2):metric==='mape'?value.toFixed(1):idr.format(value)}</text>`}).join('');
     return `${marks}<text x="${center}" y="${H-25}" text-anchor="middle" fill="#34473e" font-size="12" font-weight="700" font-family="Manrope,sans-serif">${name}</text>`;
   }).join('');
   host.innerHTML=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik batang ${label} per skenario untuk Random Forest dan Linear Regression" preserveAspectRatio="xMidYMid meet"><defs><linearGradient id="rfBarGradient" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#447b69"/><stop offset="1" stop-color="#2f5d50"/></linearGradient><linearGradient id="lrBarGradient" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#b7cf8b"/><stop offset="1" stop-color="#91aa74"/></linearGradient></defs><rect x="${pad.l}" y="${pad.t}" width="${plotW}" height="${plotH}" rx="12" fill="#f8f9f5"/>${grid}<line x1="${pad.l}" y1="${pad.t}" x2="${pad.l}" y2="${H-pad.b}" stroke="#dfe5de"/><line x1="${pad.l}" y1="${baseY}" x2="${W-pad.r}" y2="${baseY}" stroke="#b9c5bb" stroke-width="1.5"/>${bars}</svg>`;
+  host.classList.remove('animate-bars');
+  const marks=all('.metric-svg-bar',host);
+  marks.forEach((bar,index)=>{bar.style.animationDelay=animate?`${index*45}ms`:''});
+  if(animate){void host.offsetWidth;host.classList.add('animate-bars')}
 }
 function setMetricView(view='table'){
   const chart=view==='chart',layout=one('#comparisonLayout'),table=one('#metricsTableCard'),graph=one('#metricChartCard');
   if(table)table.hidden=chart;if(graph)graph.hidden=!chart;if(layout)layout.hidden=chart;
   all('.data-view-button').forEach(button=>{const active=button.dataset.metricView===view;button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active))});
+  if(chart)renderMetricChart(one('.segment.active')?.dataset.dataset||'tanpa_anomali',one('#metricChoice')?.value||'mae','#metricChart','#metricChartTitle','#metricChartNote',true);
 }
 function setFeatureView(view='chart'){
   all('[data-feature-view-panel]').forEach(panel=>panel.hidden=panel.dataset.featureViewPanel!==view);
@@ -58,7 +63,7 @@ function setAnalysisView(view='table'){
   const chart=view==='chart',table=one('#projectResultsTable'),graph=one('#projectResultsChart');
   if(table)table.hidden=chart;if(graph)graph.hidden=!chart;
   all('.analysis-view-button').forEach(button=>{const active=button.dataset.analysisView===view;button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active))});
-  if(chart)renderMetricChart('tanpa_anomali',one('#projectMetricChoice')?.value||'mae','#projectMetricChart','#projectMetricTitle','#projectMetricNote');
+  if(chart)renderMetricChart('tanpa_anomali',one('#projectMetricChoice')?.value||'mae','#projectMetricChart','#projectMetricTitle','#projectMetricNote',true);
 }
 function renderBars() {
   const ih=one('#importanceBars'), ch=one('#coefficientBars'); if(!ih||!ch)return;
@@ -78,7 +83,7 @@ async function handlePrediction(event){
 async function sendChat(form){
   const input=one('input',form),query=input?.value?.trim();if(!query)return;const box=one('#chatMessages');if(!box)return;
   const user=document.createElement('div');user.className='chat-bubble user';user.textContent=query;box.append(user);const bot=document.createElement('div');bot.className='chat-bubble bot';bot.textContent='Sedang mencari jawaban…';box.append(bot);input.value='';box.scrollTop=box.scrollHeight;
-  try{const response=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({query})});const result=await response.json();if(!response.ok)throw new Error(result.error||'Chatbot tidak tersedia');bot.innerHTML=formatChatAnswer(result.answer||'Belum ada jawaban.');if(result.table)renderChatTable(result.table);if(result.target){const target=one(`#${CSS.escape(result.target)}`);if(target){setTimeout(()=>target.scrollIntoView({behavior:'smooth',block:'start'}),100);setActiveNav(result.target)}}}catch{bot.textContent='BerasBot sedang tidak dapat terhubung. Silakan coba lagi.'}
+  try{const response=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({query})});const result=await response.json();if(!response.ok)throw new Error(result.error||'Chatbot tidak tersedia');bot.innerHTML=formatChatAnswer(result.answer||'Belum ada jawaban.');if(result.table)renderChatTable(result.table);if(result.target)setTimeout(()=>scrollToDashboardSection(result.target),100)}catch{bot.textContent='BerasBot sedang tidak dapat terhubung. Silakan coba lagi.'}
   box.scrollTop=box.scrollHeight;
 }
 function setChatOpen(open){const panel=one('#chatPanel');if(!panel)return;panel.classList.toggle('open',open);panel.setAttribute('aria-hidden',String(!open));}
@@ -87,6 +92,7 @@ function saveSimulatorInputs(){const form=one('#predictForm');if(!form)return;co
 function restoreSimulatorInputs(){const form=one('#predictForm');if(!form)return;try{const values=JSON.parse(localStorage.getItem(simulatorStorageKey)||'{}');all('input,select',form).forEach(field=>{if(!(field.name in values))return;if(field.type==='checkbox')field.checked=Boolean(values[field.name]);else field.value=values[field.name]})}catch{}}
 function renderChatTable(table){const host=one('#chatMessages');if(!host||!table?.headers||!table?.rows?.length)return;const headers=table.headers.map(value=>`<th>${String(value)}</th>`).join('');const rows=table.rows.map(row=>`<tr>${row.map(value=>`<td>${String(value)}</td>`).join('')}</tr>`).join('');host.insertAdjacentHTML('beforeend',`<div class="chat-table-wrap"><table class="chat-data-table"><thead><tr>${headers}</tr></thead><tbody>${rows}</tbody></table></div>`)}
 function setActiveNav(id){const target=id==='trend-monitor'?'overview':id;all('.nav-link').forEach(link=>link.classList.toggle('active',link.getAttribute('href')===`#${target}`));}
+function scrollToDashboardSection(id){const main=one('.main-content'),target=one(`#${CSS.escape(id)}`);if(!main||!target)return;one('#sidebar')?.classList.remove('open');const mainRect=main.getBoundingClientRect(),targetRect=target.getBoundingClientRect(),header=one('.topbar'),offset=header?.offsetHeight||0;const top=main.scrollTop+targetRect.top-mainRect.top-offset-12;main.scrollTo({top:Math.max(0,top),behavior:'smooth'});setActiveNav(id)}
 function wireSectionSpy(){
   const main=one('.main-content'),sections=all('.nav-link').map(link=>one(link.getAttribute('href'))).filter(Boolean);
   if(!main||!sections.length)return;
@@ -94,14 +100,19 @@ function wireSectionSpy(){
   const update=()=>{
     if(pending)return;pending=true;
     requestAnimationFrame(()=>{
-      const marker=main.getBoundingClientRect().top+(one('.topbar')?.getBoundingClientRect().height||0)+24;
+      const mainRect=main.getBoundingClientRect();
+      const marker=main.scrollTop+Math.max(one('.topbar')?.offsetHeight||0,Math.min(main.clientHeight*.3,250));
       let current=sections[0];
-      for(const section of sections){if(section.getBoundingClientRect().top<=marker)current=section;else break}
+      for(const section of sections){
+        const sectionStart=section.getBoundingClientRect().top-mainRect.top+main.scrollTop;
+        if(sectionStart<=marker)current=section;else break;
+      }
       setActiveNav(current.id);pending=false;
     });
   };
   main.addEventListener('scroll',update,{passive:true});
   window.addEventListener('resize',update,{passive:true});
+  all('.nav-link').forEach(link=>link.addEventListener('click',()=>requestAnimationFrame(update)));
   update();
 }
 const infoDetails={
@@ -150,15 +161,15 @@ function wire(){
 }
 const escapeHtml=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 function formatChatAnswer(value){return escapeHtml(value).replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>').replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\n/g,'<br>')}
-renderTrendChart();renderMetrics();renderBars();wire();
+renderTrendChart();renderMetrics();renderBars();renderMetricChart('tanpa_anomali',one('#projectMetricChoice')?.value||'mae','#projectMetricChart','#projectMetricTitle','#projectMetricNote');wire();
 wireSectionSpy();
 function wireMotion(){
   if(!('IntersectionObserver' in window)||window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;
-  const targets=all('.hero-copy,.hero-orbit,.stat-card,.section-block');
+  const targets=all('.hero-copy,.hero-orbit,.stat-card,.section-heading,.insight-strip,.feature-card,.guide-card,.method-step');
   targets.forEach(target=>target.classList.add('motion-target'));
   const observer=new IntersectionObserver(entries=>entries.forEach(entry=>{
     entry.target.classList.toggle('motion-visible',entry.isIntersecting);
-  }),{root:one('.main-content'),threshold:.08,rootMargin:'0px 0px -6% 0px'});
+  }),{root:one('.main-content'),threshold:0,rootMargin:'100px 0px 180px 0px'});
   targets.forEach(target=>observer.observe(target));
 }
 wireMotion();

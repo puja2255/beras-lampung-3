@@ -66,11 +66,128 @@ function predict(input) {
 }
 
 const fmtIdr = value => `Rp ${new Intl.NumberFormat('id-ID', { maximumFractionDigits: 2 }).format(value)}`;
+const chatStopWords = new Set('apa apakah bagaimana gimana mengapa kenapa siapa dimana kapan yang dan atau di ke dari untuk pada dengan tentang ini itu ada bisa dapat saya aku kamu web website dashboard projek proyek project beraslam bagian hal buat jelaskan jelasin jelasin dong tolong coba dong ya sih nya kah'.split(' '));
+function plainText(markup) {
+  return String(markup || '').replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, ' ').replace(/<br\s*\/?>|<\/(?:p|li|h[1-6]|summary|article|section|tr|details)>/gi, '\n').replace(/<[^>]*>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ').replace(/&amp;/gi, '&').replace(/&quot;|&#34;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&#x([\da-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16))).replace(/&#(\d+);/g, (_, num) => String.fromCodePoint(Number(num))).replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
+}
+function buildProjectKnowledge() {
+  const documents = [];
+  const addText = (source, text) => {
+    for (const part of String(text || '').split(/\n+/).map(value => value.trim()).filter(value => value.length >= 35)) {
+      if (part.length <= 1400) documents.push({ source, text: part });
+      else for (let index = 0; index < part.length; index += 1100) documents.push({ source, text: part.slice(index, index + 1100) });
+    }
+  };
+  try {
+    const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+    for (const match of html.matchAll(/<(details|article|section)[^>]*>([\s\S]*?)<\/\1>/gi)) addText('Dashboard', plainText(match[2]));
+    const notebookPath = path.join(root, 'model', 'analisis_prediksi_harga_beras_lampung.ipynb');
+    if (fs.existsSync(notebookPath)) {
+      const notebook = JSON.parse(fs.readFileSync(notebookPath, 'utf8'));
+      for (const cell of notebook.cells || []) {
+        if (cell.cell_type === 'markdown') addText('Notebook analisis', plainText((cell.source || []).join('')));
+        for (const output of cell.outputs || []) {
+          const value = output.text || output.data?.['text/plain'];
+          if (value) addText('Hasil notebook', Array.isArray(value) ? value.join('') : value);
+        }
+      }
+    }
+    const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
+    addText('README proyek', plainText(readme));
+  } catch (error) {
+    // The curated answers remain available if optional project documents cannot be read.
+  }
+  return documents;
+}
+const projectKnowledge = buildProjectKnowledge();
+function retrieveProjectAnswer(query) {
+  const normalized = String(query || '').toLocaleLowerCase('id').normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+  const aliases = { rf: 'random forest', lr: 'linear regression', mae: 'mean absolute error metrik hasil', rmse: 'root mean squared error metrik hasil', mape: 'mean absolute percentage error metrik hasil', r2: 'r squared metrik hasil', bmkg: 'cuaca hujan suhu kelembapan', 'bank indonesia': 'harga beras sumber', kering: 'proxy kering hujan median', kekeringan: 'proxy kering hujan median', elnino: 'enso oni proxy kering', simulator: 'estimasi prediksi what if', grafik: 'chart tabel visualisasi harga relatif curah hujan', data: 'observasi kolom dataset sumber variabel', dataset: 'observasi kolom dataset sumber variabel', struktur: 'schema kolom variabel dataset', jumlah: 'observasi tanggal seri', hasil: 'metrik mae rmse r2 mape temuan model terbaik', temuan: 'hasil model terbaik importance cuaca', anomali: 'harga ambang 16500 observasi 385 data', statistik: 'mann whitney spearman p value korelasi', train: 'test split waktu 80 20 tanggal', test: 'train split waktu 80 20 tanggal', model: 'algoritma skenario performa random forest linear regression', fitur: 'variabel importance koefisien cuaca kategori', koefisien: 'linear regression standard scaler arah hubungan fitur' };
+  const expanded = `${normalized} ${Object.entries(aliases).filter(([key]) => normalized.includes(key)).map(([, value]) => value).join(' ')}`;
+  const terms = [...new Set(expanded.match(/[a-z0-9]+/g) || [])].filter(term => term.length > 2 && !chatStopWords.has(term));
+  if (!terms.length) return null;
+  const ranked = projectKnowledge.map(document => {
+    const text = document.text.toLocaleLowerCase('id').normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+    const matched = terms.filter(term => text.includes(term));
+    const score = matched.reduce((total, term) => total + (term.length >= 7 ? 1.4 : 1), 0) + (normalized.length > 8 && text.includes(normalized) ? 3 : 0);
+    return { ...document, score, matched: matched.length };
+  }).filter(item => item.score > 0).sort((a, b) => b.score - a.score);
+  if (!ranked.length || ranked[0].score < 1.5) return null;
+  const selected = [];
+  for (const item of ranked) {
+    if (selected.some(existing => existing.text === item.text)) continue;
+    selected.push(item);
+    if (selected.length === 3 || item.score < ranked[0].score * 0.52) break;
+  }
+  return { answer: `Saya menemukan informasi terkait di materi proyek (${[...new Set(selected.map(item => item.source))].join(', ')}):\n\n${selected.map(item => `• ${item.text}`).join('\n\n')}\n\nKalau yang kamu maksud bagian dashboard tertentu, sebutkan namanya agar saya fokuskan jawabannya.` };
+}
 function localAnswer(query) {
-  const q = String(query || '').toLocaleLowerCase('id').trim().replace(/\s+/g, ' ');
+  const q = String(query || '').toLocaleLowerCase('id').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').trim().replace(/\s+/g, ' ');
   const overview = snapshot.overview;
   const response = { answer: '' };
   if (!q) return { answer: 'Silakan tulis pertanyaan. Contoh: harga beras, data BMKG, model terbaik, atau cari di web harga beras Lampung.' };
+  if (/(website|web|dashboard|aplikasi|projek|proyek|project|beraslam).*(apa|tentang|membahas|fungsi|tujuan|isi|menampilkan|konten|ini)|apa.*(website|web|dashboard|projek|proyek|project|aplikasi|beraslam)|projek apa|proyek apa|web ini|dashboard ini|isi dashboard|isi web|isi projek|isi proyek|tujuan (penelitian|analisis|projek|proyek|project)/.test(q)) {
+    response.answer = `Ini **BerasLam**, dashboard untuk membaca pola harga beras dan mengeksplorasi hubungannya dengan cuaca di Provinsi Lampung. Konten yang terlihat di dashboard mencakup: (1) ringkasan temuan dan tren harga relatif/cuaca; (2) perbandingan Random Forest dan Linear Regression pada skenario fitur S1–S3; (3) grafik/tabel feature importance dan koefisien; (4) data, cakupan, anomali, dan hasil analisis; (5) simulator what-if; (6) metodologi dan uji proxy kering; serta (7) panduan membaca indikator. Notebook merujuk harga Bank Indonesia dan cuaca BMKG. Snapshot berisi ${new Intl.NumberFormat('id-ID').format(overview.observations)} observasi, ${overview.series} seri harga, ${overview.uniqueDates} tanggal unik, dari ${overview.dateStart} sampai ${overview.dateEnd}. Ini dashboard eksplorasi hasil analisis, bukan layanan harga real-time; simulatornya juga bukan model produksi yang dilatih ulang.`;
+    response.target = 'overview';
+    return response;
+  }
+  if (/(penjelasan model|jelaskan model|jelasin model|cara kerja model|model yang digunakan|model apa|algoritma model|random forest|linear regression|regresi linear|regresi linier)/.test(q) && !/(bandingkan|perbandingan|komparasi|vs\b|versus|feature importance|importance|koefisien|pengaruh fitur|fitur penting)/.test(q)) {
+    const rows = snapshot.metrics.filter(item => item.data === 'tanpa_anomali');
+    response.answer = '**Ada dua model di dashboard.**\n\n**Random Forest (RF)** adalah ensemble dari 200 pohon keputusan (`random_state=42`). Ia dapat menangkap pola non-linear dan interaksi antara kategori komoditas, wilayah, serta jenis pasar. Kategori diubah dengan OneHotEncoder; fitur numeriknya tidak perlu scaling. Feature importance RF S3 yang tampil di dashboard merangkum kontribusi fitur, tetapi tidak menunjukkan arah pengaruh.\n\n**Linear Regression (LR)** menjadi baseline yang lebih mudah ditafsirkan: ia memodelkan hubungan sebagai kombinasi linear fitur. Pipeline menstandardisasi fitur numerik (`StandardScaler`) dan mengubah kategori menjadi indikator dengan OneHotEncoder. Koefisien numerik dashboard menunjukkan arah hubungan bersyarat per kenaikan satu standar deviasi; bukan bukti sebab-akibat.\n\nKeduanya dibandingkan di tiga skenario: **S1** hanya kategori pasar (tanpa cuaca), **S2** kategori + cuaca harian, **S3** kategori + cuaca harian/bulanan + rasio hujan dan proxy kering. Pada snapshot tanpa anomali, RF S1 memperoleh MAE terendah, Rp403,09/kg (R² 0,518). Penambahan cuaca tidak otomatis meningkatkan performa. Dashboard menyimpan hasil notebook; halaman tidak melatih ulang model. Simulator memakai rumus what-if terpisah, bukan objek RF/LR terlatih.';
+    response.target = 'feature-explainer';
+    response.table = { headers: ['Skenario', 'Model', 'MAE (Rp/kg)', 'RMSE (Rp/kg)', 'R²', 'MAPE'], rows: rows.map(item => [item.label, item.model, fmtIdr(item.mae), fmtIdr(item.rmse), item.r2.toFixed(3), `${item.mape.toFixed(2)}%`]) };
+    return response;
+  }
+  if (/(apa yang bisa|bisa menjawab|fitur chatbot|kemampuan berasbot|bantuan|contoh pertanyaan)/.test(q)) {
+    response.answer = 'Saya BerasBot, asisten berbasis snapshot proyek BerasLam. Saya dapat menjelaskan tujuan proyek, sumber dan cakupan data, variabel, tren harga relatif, skenario S1–S3, algoritma RF/LR, metrik evaluasi, feature importance, koefisien, proxy kering dan uji statistik, keterbatasan, serta cara memakai simulator. Saya juga dapat menampilkan tabel ringkasan. Contoh: “Apa arti R²?”, “Tampilkan semua feature importance”, atau “Bagaimana data dibagi train dan test?”. Saya tidak mengakses harga pasar real-time kecuali Anda meminta pencarian web.';
+    return response;
+  }
+  if (/(ringkasan|beranda|halaman utama|overview)/.test(q) && /(apa|isi|berisi|tampilkan|jelaskan|menampilkan|bagian)/.test(q)) {
+    response.answer = `Bagian ringkasan membuka dashboard BerasLam dengan tujuan analisis, tombol menuju simulator/metodologi, dan empat indikator: model terbaik (RF S1, MAE Rp403,09/kg), jumlah observasi (15.951; 30 seri), cakupan waktu (17 Mei 2024–3 Agustus 2026; 577 tanggal unik), serta proporsi proxy kering (3.767 baris; 23,6%). Di bawahnya, monitor sinyal memperlihatkan grafik bulanan harga relatif dibanding curah hujan dan penanda proxy kering. Nilai harga pada grafik adalah indeks relatif terhadap median seri, bukan harga nominal.`;
+    response.target = 'overview';
+    return response;
+  }
+  if (/(temuan|hasil utama|kesimpulan|apa yang ditemukan)/.test(q) && /(proyek|projek|dashboard|analisis|model|harga|cuaca|beras)/.test(q)) {
+    response.answer = `Temuan utama snapshot: **RF S1 tanpa cuaca** memberi MAE terendah pada data tanpa anomali, Rp403,09/kg (RMSE Rp545,64/kg; R² 0,518; MAPE 2,75%). Identitas komoditas, wilayah, dan pasar lebih dominan daripada cuaca pada feature importance RF S3. Menambahkan fitur cuaca tidak otomatis memperbaiki prediksi. Uji Mann–Whitney untuk harga relatif kelompok proxy kering/tidak kering tidak signifikan (p=${snapshot.dryTest.p.toFixed(4)}); korelasi Spearman sangat lemah (ρ=${snapshot.dryTest.rho.toFixed(4)}). Semua ini deskriptif untuk satu hold-out snapshot, bukan bukti sebab-akibat atau jaminan prediksi mendatang.`;
+    response.target = 'project-details';
+    return response;
+  }
+  if (/(rentang waktu|periode data|cakupan data|tanggal data|kapan data|split|pembagian data|train|test|latih|data uji|data latih)/.test(q)) {
+    response.answer = `Snapshot mencakup ${overview.dateStart} sampai ${overview.dateEnd}, dengan ${new Intl.NumberFormat('id-ID').format(overview.observations)} baris, ${overview.uniqueDates} tanggal unik, dan ${overview.series} seri harga. Pembagian evaluasi kronologis memakai tanggal **${overview.splitDate}** sebagai batas train/test; data masa depan tidak dicampur ke pelatihan. Ada ${overview.anomalies} baris (${overview.anomalyPct}%) berlabel anomali. Gunakan pilihan dataset pada bagian perbandingan untuk melihat hasil dengan atau tanpa baris tersebut.`;
+    response.target = 'project-details';
+    return response;
+  }
+  if (/(tren|perkembangan harga|grafik harga|harga relatif|pola harga|pergerakan harga)/.test(q)) {
+    const first = snapshot.monthly[0], last = snapshot.monthly.at(-1);
+    const delta = (last.price / first.price - 1) * 100;
+    response.answer = `Grafik bulanan menampilkan **harga relatif**, bukan harga rupiah/kg. Pada snapshot, nilainya bergerak dari ${first.price.toFixed(3)} (${first.month}) menjadi ${last.price.toFixed(3)} (${last.month}), perubahan sekitar ${delta >= 0 ? '+' : ''}${delta.toFixed(1)}%. Harga relatif dinormalisasi agar pola seri dapat dibandingkan; jangan menafsirkannya sebagai harga nominal terkini. Tabel berikut menampilkan delapan bulan terakhir.`;
+    response.target = 'trend-monitor';
+    response.table = { headers: ['Bulan', 'Harga relatif', 'Curah hujan', 'Rasio hujan', 'Proxy kering'], rows: snapshot.monthly.slice(-8).map(item => [item.month, item.price.toFixed(3), `${item.rain.toFixed(1)} mm`, item.rainRatio.toFixed(3), item.dry ? 'Ya' : 'Tidak']) };
+    return response;
+  }
+  if (/(arti|maksud|definisi|apa itu).*(mae|rmse|r.?2|mape)/.test(q)) {
+    response.answer = '**MAE** adalah rata-rata besar kesalahan absolut dalam Rp/kg. **RMSE** mengukur kesalahan dalam Rp/kg dan memberi penalti lebih besar pada kesalahan besar. **R²** menunjukkan proporsi variasi target yang dijelaskan model dan dapat bernilai negatif. **MAPE** adalah rata-rata kesalahan absolut relatif dalam persen. MAE/RMSE/MAPE lebih baik jika rendah; R² lebih baik jika tinggi. Nilai test bukan jaminan prediksi masa depan.';
+    response.target = 'comparison';
+    return response;
+  }
+  if (/(fitur penting|feature importance|variabel dominan|fitur paling|fitur berpengaruh|semua fitur|daftar fitur)/.test(q)) {
+    response.answer = 'Berikut seluruh feature importance Random Forest S3. Nilai menunjukkan kontribusi relatif pada model tersebut; bukan arah pengaruh dan bukan bukti sebab-akibat.';
+    response.target = 'feature-explainer';
+    response.table = { headers: ['Fitur', 'Importance'], rows: snapshot.importance.map(item => [item.label, `${(item.value * 100).toFixed(2)}%`]) };
+    return response;
+  }
+  if (/(apa saja|apa|jenis|sumber|asal).*(data|dataset)|data.*(apa|dipakai|digunakan|sumber)|data dictionary|kolom data|kolom dataset|variabel yang digunakan|data yang (dipakai|digunakan)|dataset yang (dipakai|digunakan)/.test(q)) {
+    response.answer = 'Notebook merujuk harga komoditas Bank Indonesia dan variabel cuaca BMKG. Data modeling berisi target harga serta identitas komoditas, wilayah, dan jenis pasar; variabel cuaca harian dan bulanan; rasio hujan terhadap median bulan kalender; serta label proxy kering. Cuaca dan kalender digabungkan untuk membentuk skenario S1/S2/S3.';
+    response.target = 'data-guide';
+    response.table = { headers: ['Kelompok', 'Contoh isi', 'Kegunaan'], rows: [['Target', 'Harga komoditas (Rp/kg)', 'Nilai yang diprediksi'], ['Kategori', 'Komoditas, wilayah, jenis pasar', 'Membedakan seri harga'], ['Cuaca harian', 'Suhu, hujan, kelembapan', 'Fitur S2 dan S3'], ['Cuaca bulanan', 'Suhu rata-rata, hujan total, hari hujan', 'Fitur agregat S3'], ['Turunan', 'Rasio hujan vs median, proxy kering', 'Sinyal kondisi relatif kering'], ['Waktu', 'Tanggal dan bulan kalender', 'Pengurutan dan penggabungan data']] };
+    return response;
+  }
+  if (/(koefisien|arah hubungan|interpretasi koefisien)/.test(q)) {
+    response.answer = 'Tabel berikut memuat koefisien Linear Regression yang tersedia pada snapshot. Tanda positif/negatif menggambarkan arah hubungan linear bersyarat pada preprocessing model. Koefisien tidak dapat dibandingkan langsung antar fitur dengan skala berbeda dan tidak membuktikan kausalitas.';
+    response.target = 'feature-explainer';
+    response.table = { headers: ['Fitur', 'Koefisien (ringkasan)'], rows: snapshot.coefficients.map(item => [item.label, item.value.toFixed(2)]) };
+    return response;
+  }
   if (/\b(halo|hai|hi|pagi|siang|sore|malam)\b/.test(q) && q.split(' ').length <= 4) {
     response.answer = 'Halo! Saya BerasBot. Saya bisa menjelaskan data, model, metrik, metodologi, simulator, proxy kering, dan hasil analisis. Tulis “cari di web …” jika ingin mencari informasi terbaru.';
   } else if (/(harga beras|harga sekarang|harga terbaru|berapa harga)/.test(q)) {
@@ -83,13 +200,22 @@ function localAnswer(query) {
     response.answer = `**Data cuaca pada snapshot:** sumber cuaca yang dirujuk notebook adalah BMKG. Titik bulanan terakhir (${latest.month}) mencatat hujan ${latest.rain.toFixed(1)} mm, harga relatif ${latest.price.toFixed(3)}, dan proxy kering ${latest.dry ? 'ya' : 'tidak'}. Bulan yang ditandai proxy kering: ${dryMonths}. Untuk cuaca terbaru, tulis **cari di web cuaca BMKG Lampung**.`;
     response.target = 'overview';
     response.table = { headers: ['Bulan', 'Harga relatif', 'Curah hujan', 'Proxy kering'], rows: snapshot.monthly.slice(-8).map(item => [item.month, item.price.toFixed(3), `${item.rain.toFixed(1)} mm`, item.dry ? 'Ya' : 'Tidak']) };
+  } else if (/(perbandingan|bandingkan|banding|komparasi|compare|cek model)/.test(q) && /(model|rf|random forest|lr|linear|skenario)/.test(q)) {
+    const dataset = /(semua data|dengan anomali|data anomali)/.test(q) ? 'semua_data' : 'tanpa_anomali';
+    const rows = snapshot.metrics.filter(item => item.data === dataset);
+    const winner = dataset === 'tanpa_anomali' ? 'Pada data tanpa anomali, Random Forest S1 memberi MAE terendah (Rp403,09/kg) dan R² 0,518.' : 'Pada semua data, Random Forest S3 memberi MAE terendah (Rp629,16/kg), sementara Linear Regression lebih stabil pada beberapa metrik dan skenario.';
+    response.answer = `Berikut perbandingan Random Forest dan Linear Regression untuk enam kombinasi skenario. ${winner} MAE, RMSE, dan MAPE lebih baik jika lebih rendah; R² lebih baik jika lebih tinggi.`;
+    response.target = 'comparison';
+    response.table = { headers: ['Skenario', 'Model', 'MAE (Rp/kg)', 'RMSE (Rp/kg)', 'R²', 'MAPE'], rows: rows.map(item => [item.label, item.model, fmtIdr(item.mae), fmtIdr(item.rmse), item.r2.toFixed(3), `${item.mape.toFixed(2)}%`]) };
   } else if (/(model terbaik|paling akurat|terbaik|akurasi)/.test(q)) {
     const best = overview.best;
     response.answer = `**Model terbaik pada snapshot tanpa anomali:** ${best.model} ${best.scenario}, dengan MAE ${fmtIdr(best.mae)}/kg, RMSE ${fmtIdr(best.rmse)}/kg, R² ${best.r2.toFixed(3)}, dan MAPE ${best.mape.toFixed(2)}%. Ini hasil satu hold-out waktu, bukan jaminan performa di masa depan.`;
     response.target = 'comparison';
   } else if (/(random forest|\brf\b|linear regression|\blr\b)/.test(q) && /(banding|beda|perband|versus|vs)/.test(q)) {
-    response.answer = 'Random Forest dapat menangkap pola non-linear dan menjadi model terbaik pada skenario S1 di snapshot tanpa anomali. Linear Regression berfungsi sebagai baseline yang lebih mudah ditafsirkan melalui koefisien.';
+    const rows = snapshot.metrics.filter(item => item.data === 'tanpa_anomali');
+    response.answer = '**Perbedaannya:** Random Forest menggabungkan banyak pohon sehingga dapat memodelkan pola non-linear; Linear Regression membuat baseline hubungan linear yang lebih mudah dibaca lewat koefisien. Pada data tanpa anomali, RF terbaik di S1 (MAE Rp403,09/kg; R² 0,518), sedangkan LR terbaik berdasarkan MAE-nya di S3 (Rp474,67/kg; R² 0,458). Ini tidak berarti RF selalu unggul: pada S3 LR lebih baik dari RF, dan semua angka hanya berlaku untuk hold-out snapshot notebook. Simulator bukan menjalankan kedua model terlatih ini.';
     response.target = 'comparison';
+    response.table = { headers: ['Skenario', 'Model', 'MAE (Rp/kg)', 'RMSE (Rp/kg)', 'R²', 'MAPE'], rows: rows.map(item => [item.label, item.model, fmtIdr(item.mae), fmtIdr(item.rmse), item.r2.toFixed(3), `${item.mape.toFixed(2)}%`]) };
   } else if (/(linear regression|regresi linear|koefisien)/.test(q)) {
     const lr = snapshot.metrics.find(item => item.data === 'tanpa_anomali' && item.scenario === 'S3_cuaca_lengkap_elnino' && item.model === 'LR');
     response.answer = `**Linear Regression** adalah model baseline. Pada S3 tanpa anomali, MAE-nya ${fmtIdr(lr.mae)}/kg, RMSE ${fmtIdr(lr.rmse)}/kg, R² ${lr.r2.toFixed(3)}, dan MAPE ${lr.mape.toFixed(2)}%. Koefisien membantu membaca arah hubungan linear, tetapi bukan bukti sebab-akibat.`;
@@ -98,7 +224,7 @@ function localAnswer(query) {
     response.answer = 'Random Forest menggunakan 200 pohon keputusan, random_state=42, dan n_jobs=-1. Kategori diubah dengan OneHotEncoder; fitur numerik RF tidak di-scaling. Linear Regression memakai StandardScaler untuk fitur numerik dan OneHotEncoder untuk kategori. Preprocessing dipelajari pada data train.';
     response.target = 'methodology';
   } else if (/(metodologi|metode penelitian|tahapan analisis|langkah analisis|\bmetode\b|pipeline|cara kerja|alur|proses analisis)/.test(q)) {
-    response.answer = 'Alur analisis: membaca dan mengurutkan sheet Data_modeling_valid; memberi label anomali dan proxy kering; membentuk skenario fitur S1/S2/S3; membagi data kronologis 80% tanggal awal untuk train dan 20% akhir untuk test; melatih pipeline RF/LR; mengevaluasi MAE, RMSE, R², MAPE; lalu memeriksa feature importance dan uji statistik.';
+    response.answer = 'Metodologi pada notebook berjalan berurutan: (1) membaca sheet `Data_modeling_valid`, merapikan tipe tanggal/harga dan mengurutkan observasi; (2) membuat versi semua data dan versi tanpa label anomali (harga > Rp16.500/kg), serta label proxy kering dari hujan di bawah median historis bulan kalender; (3) membentuk S1 kategori saja, S2 kategori + cuaca harian, dan S3 kategori + fitur cuaca harian/bulanan + rasio hujan + proxy kering; (4) membagi data secara temporal, 80% tanggal awal untuk train dan 20% terakhir untuk test, tanpa shuffle; (5) membangun pipeline dengan OneHotEncoder untuk kategori, StandardScaler untuk fitur numerik LR, dan Random Forest tanpa scaling; (6) membandingkan RF 200 pohon dengan Linear Regression; (7) menghitung MAE, RMSE, R², MAPE pada periode test; lalu (8) membaca importance/koefisien dan menguji proxy kering dengan Mann–Whitney serta Spearman. Dashboard menyajikan snapshot notebook, bukan pelatihan ulang. Evaluasi ini masih satu hold-out waktu sehingga belum mengukur kestabilan pada banyak periode.';
     response.target = 'methodology';
   } else if (/(kolom data|kolom|dataset|isi dataset|variabel yang digunakan|data dictionary)/.test(q)) {
     response.answer = 'Target model adalah harga. Kategori: komoditas, wilayah, dan jenis pasar. Fitur cuaca mencakup suhu, curah hujan, kelembapan, jumlah hari hujan, serta rasio hujan terhadap median bulan kalender. S3 juga memakai label proxy kering. Sheet notebook: Data_modeling_valid.';
@@ -140,13 +266,32 @@ function localAnswer(query) {
   } else if (/(jalankan|instal|lokal|localhost|deploy|hosting|railway|github)/.test(q)) {
     response.answer = 'Jalankan aplikasi lokal dari folder proyek dengan `npm start`, lalu buka http://localhost:3000. Untuk Railway, deploy repository root dan gunakan Start Command `npm start`.';
   } else {
-    response.answer = 'Saya belum menemukan jawaban yang cukup spesifik. Coba tanyakan harga beras, data BMKG, model terbaik, metrik, fitur penting, metodologi, simulator, atau tulis “cari di web harga beras Lampung”.';
+    const retrieved = retrieveProjectAnswer(q);
+    if (retrieved) return retrieved;
+    response.answer = 'Saya belum menemukan informasi yang cukup untuk memastikan jawabannya dari materi dashboard dan notebook yang tersedia. Saya bisa menjawab berdasarkan proyek tentang tujuan dashboard, tiap bagian/fiturnya, sumber dan kolom data, tren, Random Forest dan Linear Regression, skenario, metrik, metodologi, hasil uji, simulator, serta keterbatasan. Tulis pertanyaan dengan konteksnya, misalnya “apa isi ringkasan dashboard?” atau “kenapa S1 lebih baik?”. Untuk informasi luar proyek, awali dengan “cari di web …”.';
   }
   return response;
 }
 
 function cleanSearchText(value) {
   return value.replace(/<[^>]*>/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#x([\da-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16))).replace(/&#(\d+);/g, (_, num) => String.fromCodePoint(Number(num))).replace(/\s+/g, ' ').trim();
+}
+function routeChatToSection(query, result) {
+  const q = String(query || '').toLocaleLowerCase('id').normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+  let target = '';
+  if (/(panduan( data)?|data guide|cara membaca|arti indikator|satuan data)/.test(q)) target = 'data-guide';
+  else if (/(metodologi|metode( penelitian)?|langkah analisis|alur analisis|uji statistik)/.test(q)) target = 'methodology';
+  else if (/(simulator|simulasi( prediksi| harga)?|prediksi( harga)?)/.test(q)) target = 'simulator';
+  else if (/(data\s*(?:(?:dan|&|\+)\s*)?analisis|analisis data|hasil analisis|sumber data|dataset|kolom data|anomali)/.test(q)) target = 'project-details';
+  else if (/(penjelasan model|jelaskan model|cara kerja model|feature importance|fitur penting|koefisien model|algoritma model)/.test(q)) target = 'feature-explainer';
+  else if (/(perbandingan( model)?|bandingkan model|komparasi model|benchmark model|cek model)/.test(q)) target = 'comparison';
+  else if (/(ringkasan|ringkas|beranda|halaman utama|overview)/.test(q)) target = 'overview';
+  else if (/(tren harga|grafik harga|harga relatif|monitor cuaca)/.test(q)) target = 'trend-monitor';
+  if (target) result.target = target;
+  if (target === 'project-details' && /^(?:(?:buka|ke|bagian|tampilkan)\s+)*(?:bagian\s+)?data\s*(?:(?:dan|&|\+)\s*)?analisis(?:nya)?[?.! ]*$/.test(q)) {
+    result.answer = `Saya arahkan ke bagian **Data & analisis**. Di sana ada ringkasan sumber BI dan BMKG, cakupan ${new Intl.NumberFormat('id-ID').format(snapshot.overview.observations)} observasi/${snapshot.overview.series} seri, pemisahan train-test berdasarkan tanggal, tabel atau grafik hasil model, serta FAQ tentang data dan analisis.`;
+  }
+  return result;
 }
 async function answerChat(query) {
   const q = String(query || '').trim();
@@ -166,22 +311,7 @@ async function answerChat(query) {
       return { answer: 'Pencarian web sedang tidak tersedia. Saya tetap bisa menjawab berdasarkan snapshot lokal BerasLam.' };
     }
   }
-  const result = localAnswer(q);
-  const normalized = q.toLocaleLowerCase('id').replace(/\s+/g, ' ');
-  if (/(prediksi|simulator|what-if|ramal|kemungkinan harga)/.test(normalized)) {
-    result.target = 'simulator';
-  } else if (/(metrik|performa|akurasi|random forest|linear regression|\bmae\b|\brmse\b|\br2\b|\bmape\b|bandingkan model)/.test(normalized) && !/(algoritma|algoritme|metode|metodologi|pipeline)/.test(normalized)) {
-    result.target = 'comparison';
-    result.table = { headers: ['Skenario', 'Model', 'MAE', 'RMSE', 'R²', 'MAPE'], rows: snapshot.metrics.filter(item => item.data === 'tanpa_anomali').map(item => [item.label, item.model, fmtIdr(item.mae), fmtIdr(item.rmse), item.r2.toFixed(3), `${item.mape.toFixed(2)}%`]) };
-  } else if (/(algoritma|algoritme|metode|metodologi|pipeline|anomali|dataset|kolom data|uji statistik|spearman|mann-whitney)/.test(normalized)) {
-    result.target = 'methodology';
-  } else if (/(fitur penting|feature importance|koefisien|variabel dominan)/.test(normalized)) {
-    result.target = 'feature-explainer';
-  } else if (/(bmkg|cuaca|curah hujan|hujan|kelembapan|suhu|data)/.test(normalized)) {
-    result.target = 'overview';
-    result.table = { headers: ['Bulan', 'Harga relatif', 'Curah hujan', 'Proxy kering'], rows: snapshot.monthly.slice(-8).map(item => [item.month, item.price.toFixed(3), `${item.rain.toFixed(1)} mm`, item.dry ? 'Ya' : 'Tidak']) };
-  }
-  return result;
+  return routeChatToSection(q, localAnswer(q));
 }
 
 function handleApi(req, res, parsed) {
